@@ -75,7 +75,7 @@ def training(args):
         )
     else:
         progress_bar = tqdm(desc="Training progress")
-
+    global_time = time.time()
     while True:
         # For non-eval mode, break when reaching the specified iterations
         if not args.eval and iteration > args.iterations:
@@ -122,7 +122,7 @@ def training(args):
                 {
                     "Iter": iteration,
                     "Loss": f"{ema_loss_for_log:.7f}",
-                    "Beta": f"{beta_model._beta.mean().item():.2f}",
+                    "Mean Beta": f"{beta_model._beta.mean().item():.2f}",
                 }
             )
             progress_bar.update(1)
@@ -180,6 +180,19 @@ def training(args):
                     break
 
         iteration += 1
+    total_training_time = time.time() - global_time
+    max_memory_reserved = torch.cuda.max_memory_reserved() / 1024**3
+    # include count of betas in the stats too
+    stats = {
+        "total_training_time": total_training_time,
+        "max_memory_reserved": max_memory_reserved,
+        "total_iterations": args.iterations,
+        "beta_count": beta_model._xyz.shape[0],
+    }
+
+    # Save training statistics in a json file
+    with open(os.path.join(scene.model_path, "training_stats.json"), "w") as f:
+        json.dump(stats, f, indent=True)
 
     progress_bar.close()
 

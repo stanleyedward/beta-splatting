@@ -1,0 +1,2 @@
+bash benchmark_synth_half_lr.sh
+bash benchmark_half_lr.sh

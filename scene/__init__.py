@@ -21,10 +21,12 @@ from utils.camera_utils import (
     camera_to_JSON,
 )
 import torch
+import torchvision
 from utils.image_utils import psnr
 from lpipsPyTorch import lpips
 from fused_ssim import fused_ssim
 from tqdm import tqdm
+import time
 
 
 class Scene:
@@ -145,22 +147,62 @@ class Scene:
 
     @torch.no_grad()
     def eval(self):
+        os.makedirs(os.path.join(self.model_path, "renders"), exist_ok=True)
+        os.makedirs(os.path.join(self.model_path, "gt"), exist_ok=True)
         torch.cuda.empty_cache()
         psnr_test = 0.0
         ssim_test = 0.0
         lpips_test = 0.0
         test_view_stack = self.getTestCameras()
+
+        total_time_event = 0.0
+        total_time_wall = 0.0
+
+        starter = torch.cuda.Event(enable_timing=True)
+        ender = torch.cuda.Event(enable_timing=True)
+
         for idx, viewpoint in tqdm(enumerate(test_view_stack)):
-            image = torch.clamp(self.beta_model.render(viewpoint)["render"], 0.0, 1.0)
+            if idx <= 1:
+                image = torch.clamp(
+                    self.beta_model.render(viewpoint)["render"], 0.0, 1.0
+                )
+            else:
+                torch.cuda.synchronize()
+                timer_start = time.time()
+                starter.record()
+                image = torch.clamp(
+                    self.beta_model.render(viewpoint)["render"], 0.0, 1.0
+                )
+                ender.record()
+                torch.cuda.synchronize()
+                timer_end = time.time()
+
+                total_time_event += starter.elapsed_time(ender)  # in milliseconds
+                total_time_wall += (
+                    timer_end - timer_start
+                ) * 1000  # convert to milliseconds
+
             gt_image = torch.clamp(viewpoint.original_image.to("cuda"), 0.0, 1.0)
             psnr_test += psnr(image, gt_image).mean()
             ssim_test += fused_ssim(image.unsqueeze(0), gt_image.unsqueeze(0)).mean()
             lpips_test += lpips(image, gt_image, net_type="vgg").mean()
+            torchvision.utils.save_image(
+                image, os.path.join(self.model_path,"renders",f"{idx:05d}" + ".png")
+            )
+            torchvision.utils.save_image(
+                gt_image, os.path.join(self.model_path,"gt",f"{idx:05d}" + ".png")
+            )
+
+        num_timed_renders = len(test_view_stack) - 2
+        avg_time_event = total_time_event / num_timed_renders
+        avg_time_wall = total_time_wall / num_timed_renders
         psnr_test /= len(test_view_stack)
         ssim_test /= len(test_view_stack)
         lpips_test /= len(test_view_stack)
 
         result = {
+            "time to render (cuda.Event) ms": avg_time_event,
+            "time to render (time.time) ms": avg_time_wall,
             "SSIM": ssim_test.item(),
             "PSNR": psnr_test.item(),
             "LPIPS": lpips_test.item(),
