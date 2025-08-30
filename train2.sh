@@ -1,1 +1,0 @@
-CUDA_VISIBLE_DEVICES=7 python train.py -s ../storage/data/360_v2/garden/ -m ./results/garden_exp_4_30k_no_compress_cap_5M -r 4 --iterations 30000 --eval --port 8888 --disable_viewer --no-compress --cap_max 5000000

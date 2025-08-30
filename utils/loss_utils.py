@@ -15,6 +15,12 @@ from torch.autograd import Variable
 from math import exp
 
 
+def l1_loss_specular(network_output, gt, specular_map, specular_weight=1.0):
+    #specular map [3, H, W] <- using this as of now
+    #specular intensity [1, H, W]
+    specular_mask = 1.0 + specular_weight * specular_map
+    return (specular_mask * torch.abs((network_output - gt))).mean()
+
 def l1_loss(network_output, gt):
     return torch.abs((network_output - gt)).mean()
 

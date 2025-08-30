@@ -13,7 +13,7 @@ import os
 import torch
 from random import randint
 
-from utils.loss_utils import l1_loss
+from utils.loss_utils import l1_loss, l1_loss_specular
 from fused_ssim import fused_ssim
 import sys
 from scene import Scene, BetaModel
@@ -26,14 +26,53 @@ import viser
 from scene.beta_viewer import BetaViewer
 import time
 import json
+from torchvision.utils import save_image
 
+from intrinsic.pipeline import load_models, run_residual_pipeline_gpu
 
+@torch.inference_mode()
+def specular_detection(scene: Scene, return_cpu=True):
+    print("[INFO] loading intrinsic model")
+    intrinsic_model = load_models('v2')
+    results = []
+    
+    viewpoint_stack = scene.getTrainCameras()
+    for idx, viewpoint in tqdm(enumerate(viewpoint_stack)):
+        gt_image = viewpoint.original_image.to("cuda")
+        
+        result = run_residual_pipeline_gpu(
+        intrinsic_model,
+        gt_image,
+        device='cuda',
+        specular_threshold=0.2,
+        inputs='other' #can be all, rgb, base or full
+        )
+        
+        spec_image = (result['neg_res'] + result['pos_res']).clip(0,1).permute(2, 0, 1) 
+        save_image(spec_image, os.path.join(scene.model_path, f"specular_detection_{idx:05d}.png"))
+        results.append(spec_image)
+    
+    print(f"[INFO] spec_detection results shape: {len(results)} x {results[0].shape}")
+
+    if return_cpu:
+        #TODO if we know all inputs are the of the same size use torch.stack
+        results = [r.cpu() for r in results]
+        return results
+        
+    return results
+    
 def training(args):
     first_iter = 0
     prepare_output_and_logger(args)
     beta_model = BetaModel(args.sh_degree, args.sb_number)
     scene = Scene(args, beta_model)
+    
+    if args.specular_detection:
+        print("[INFO] detecting specular regions")
+        spec_maps = specular_detection(scene, return_cpu=True)
+        
     beta_model.training_setup(args)
+    
     if args.start_checkpoint:
         (model_params, first_iter) = torch.load(args.start_checkpoint)
         beta_model.restore(model_params, args)
@@ -78,7 +117,8 @@ def training(args):
     global_time = time.time()
     while True:
         # For non-eval mode, break when reaching the specified iterations
-        if not args.eval and iteration > args.iterations:
+        # if not args.eval and iteration > args.iterations:
+        if iteration > args.iterations:
             break
 
         iter_start.record()
@@ -96,7 +136,8 @@ def training(args):
         # Pick a random Camera
         if not viewpoint_stack:
             viewpoint_stack = scene.getTrainCameras().copy()
-        viewpoint_cam = viewpoint_stack.pop(randint(0, len(viewpoint_stack) - 1))
+        rand_idx = randint(0, len(viewpoint_stack) - 1)
+        viewpoint_cam = viewpoint_stack.pop(rand_idx)
 
         beta_model.background = (
             torch.rand((3), device="cuda") if args.random_background else background
@@ -105,7 +146,10 @@ def training(args):
         image = render_pkg["render"]
 
         gt_image = viewpoint_cam.original_image.cuda()
-        Ll1 = l1_loss(image, gt_image)
+        if args.specular_detection:
+            Ll1 = l1_loss_specular(image, gt_image, spec_maps[rand_idx].cuda(), specular_weight=5.0)
+        else: 
+            Ll1 = l1_loss(image, gt_image)
         loss = (1.0 - args.lambda_dssim) * Ll1 + args.lambda_dssim * (
             1.0 - fused_ssim(image.unsqueeze(0), gt_image.unsqueeze(0))
         )
@@ -243,6 +287,7 @@ if __name__ == "__main__":
     # Set up command line argument parser
     parser = ArgumentParser(description="Training script parameters")
     ModelParams(parser), OptimizationParams(parser), ViewerParams(parser)
+    parser.add_argument("--specular_detection", type=bool, default=False)
     parser.add_argument("--save_iterations", nargs="+", type=int, default=[])
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--checkpoint_iterations", nargs="+", type=int, default=[])
